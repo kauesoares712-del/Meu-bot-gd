@@ -87,8 +87,8 @@ static int g_holdFrames = 0;
 
 static CCLabelBMFont* g_label = nullptr;
 static CCDrawNode* g_radar = nullptr;
-static std::filesystem::path getBrainPath(int levelId) {
-    return Mod::get()->getSaveDir() / fmt::format("brain_lvl_{}.bin", levelId);
+static auto getBrainPath(int levelId) {
+    return (Mod::get()->getSaveDir() / fmt::format("brain_lvl_{}.bin", levelId)).string();
 }
 
 static void saveBestBrain(const Brain& best) {
@@ -104,10 +104,18 @@ static void saveBestBrain(const Brain& best) {
 static bool loadBestBrain(Brain& outBrain, int levelId) {
     std::ifstream in(getBrainPath(levelId), std::ios::binary);
     if (in.is_open()) {
-        in.read(reinterpret_cast<char*>(&outBrain), sizeof(Brain));
-        in.read(reinterpret_cast<char*>(&g_bestDist), sizeof(float));
-        in.read(reinterpret_cast<char*>(&g_gen), sizeof(int));
-        return in.good();
+        Brain tempBrain;
+        float tempDist = 0.0f;
+        int tempGen = 1;
+        in.read(reinterpret_cast<char*>(&tempBrain), sizeof(Brain));
+        in.read(reinterpret_cast<char*>(&tempDist), sizeof(float));
+        in.read(reinterpret_cast<char*>(&tempGen), sizeof(int));
+        if (in.good() && tempGen >= 1 && tempDist >= 0.0f) {
+            outBrain = tempBrain;
+            g_bestDist = tempDist;
+            g_gen = tempGen;
+            return true;
+        }
     }
     return false;
 }
@@ -398,7 +406,7 @@ class $modify(AIPlayLayer, PlayLayer) {
     void onQuit() {
         g_label = nullptr;
         g_radar = nullptr;
-        g_hold = false;
+        if (g_hold) { this->handleButton(false, 1, true); g_hold = false; }
         PlayLayer::onQuit();
     }
 
