@@ -1,0 +1,11 @@
+{
+	"geode": "6.0.0",
+	"gd": {
+		"android": "2.2091"
+	},
+	"id": "kauesoares.meu_bot_gd",
+	"name": "Meu Bot GD",
+	"version": "v1.0.0",
+	"developer": "kauesoares",
+	"description": "Bot inteligente para Geometry Dash"
+}
