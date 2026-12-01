@@ -9,25 +9,25 @@
 
 using namespace geode::prelude;
 
-// 20 entradas (6 estado do player + 14 raios localizadores) -> 24 ocultos -> 1 saída
+// 19 entradas (7 estado/memória de morte + 12 raios) -> 16 ocultos -> 1 saída
 struct Brain {
-    std::array<std::array<float, 24>, 20> w1{};
-    std::array<float, 24> b1{};
-    std::array<float, 24> w2{};
-    float b2 = -0.10f;
+    std::array<std::array<float, 16>, 19> w1{};
+    std::array<float, 16> b1{};
+    std::array<float, 16> w2{};
+    float b2 = -0.60f;
     float fitness = 0.0f;
 
     void randomize() {
         static std::mt19937 rng(std::random_device{}());
-        std::uniform_real_distribution<float> dist(-0.95f, 0.95f);
-        for (int i = 0; i < 20; i++)
-            for (int j = 0; j < 24; j++)
+        std::uniform_real_distribution<float> dist(-0.85f, 0.85f);
+        for (int i = 0; i < 19; i++)
+            for (int j = 0; j < 16; j++)
                 w1.at(i).at(j) = dist(rng);
-        for (int j = 0; j < 24; j++) {
-            b1.at(j) = dist(rng);
+        for (int j = 0; j < 16; j++) {
+            b1.at(j) = dist(rng) * 0.3f;
             w2.at(j) = dist(rng);
         }
-        b2 = -0.10f;
+        b2 = -0.60f;
         fitness = 0.0f;
     }
 
@@ -35,39 +35,60 @@ struct Brain {
         static std::mt19937 rng(std::random_device{}());
         std::normal_distribution<float> dist(0.0f, rate);
         std::uniform_int_distribution<int> chance(0, 99);
-        for (int i = 0; i < 20; i++)
-            for (int j = 0; j < 24; j++)
-                if (chance(rng) < 35) w1.at(i).at(j) += dist(rng);
-        for (int j = 0; j < 24; j++) {
-            if (chance(rng) < 35) b1.at(j) += dist(rng);
-            if (chance(rng) < 35) w2.at(j) += dist(rng);
+        for (int i = 0; i < 19; i++)
+            for (int j = 0; j < 16; j++)
+                if (chance(rng) < 32) w1.at(i).at(j) += dist(rng);
+        for (int j = 0; j < 16; j++) {
+            if (chance(rng) < 32) b1.at(j) += dist(rng);
+            if (chance(rng) < 32) w2.at(j) += dist(rng);
         }
-        if (chance(rng) < 35) b2 += dist(rng);
+        if (chance(rng) < 25) b2 += dist(rng) * 0.5f;
         fitness = 0.0f;
     }
 
-    float evaluate(const std::array<float, 20>& in) const {
-        std::array<float, 24> h{};
-        for (int j = 0; j < 24; j++) {
+    float evaluate(const std::array<float, 19>& in) const {
+        std::array<float, 16> h{};
+        for (int j = 0; j < 16; j++) {
             float s = b1.at(j);
-            for (int i = 0; i < 20; i++) s += in.at(i) * w1.at(i).at(j);
+            for (int i = 0; i < 19; i++) s += in.at(i) * w1.at(i).at(j);
             h.at(j) = std::tanh(s);
         }
         float out = b2;
-        for (int j = 0; j < 24; j++) out += h.at(j) * w2.at(j);
+        for (int j = 0; j < 16; j++) out += h.at(j) * w2.at(j);
         return out;
     }
-};
 
+    void trainStep(const std::array<float, 19>& in, float target, float lr = 0.04f) {
+        std::array<float, 16> h{};
+        for (int j = 0; j < 16; j++) {
+            float s = b1.at(j);
+            for (int i = 0; i < 19; i++) s += in.at(i) * w1.at(i).at(j);
+            h.at(j) = std::tanh(s);
+        }
+        float out = b2;
+        for (int j = 0; j < 16; j++) out += h.at(j) * w2.at(j);
+
+        float err = target - out;
+        b2 += lr * err;
+        for (int j = 0; j < 16; j++) {
+            float gradH = err * w2.at(j) * (1.0f - h.at(j) * h.at(j));
+            w2.at(j) += lr * err * h.at(j);
+            b1.at(j) += lr * gradH;
+            for (int i = 0; i < 19; i++) {
+                w1.at(i).at(j) += lr * gradH * in.at(i);
+            }
+        }
+    }
+};
 struct RayHit {
     float dist = 1.0f;
-    int type = 0; // 0=livre, 1=plataforma segura, 2=espinho/parede frontal, 3=orbe/pad/portal
+    int type = 0; // 0=livre, 1=plataforma segura, 2=espinho/parede, 3=orbe/pad
     CCPoint endPos{};
 };
 
-static constexpr int NUM_RAYS = 14;
-static constexpr float BASE_RAY_LEN = 340.0f;
-static constexpr int POP_SIZE = 12;
+static constexpr int NUM_RAYS = 12;
+static constexpr float BASE_RAY_LEN = 310.0f;
+static constexpr int POP_SIZE = 10;
 
 static std::array<Brain, POP_SIZE> g_pop;
 static int g_idx = 0;
@@ -79,6 +100,12 @@ static float g_bestPercent = 0.0f;
 static float g_startX = 0.0f;
 static int g_clicksThisRun = 0;
 
+static float g_lastDeathX = -1.0f;
+static float g_lastDeathY = 0.0f;
+static float g_lastDeathPct = 0.0f;
+static bool g_diedWhileHolding = false;
+static int g_sameSpotDeaths = 0;
+
 static bool g_init = false;
 static bool g_aiOn = true;
 static bool g_linesOn = true;
@@ -88,11 +115,13 @@ static bool g_pendingReset = false;
 static float g_speedScale = 1.0f;
 static bool g_hold = false;
 static int g_holdFrames = 0;
+static bool g_humanHolding = false;
 
 static CCLabelBMFont* g_label = nullptr;
 static CCDrawNode* g_radar = nullptr;
+
 static auto getBrainPath(int levelId) {
-    return (Mod::get()->getSaveDir() / fmt::format("brain_v2_lvl_{}.bin", levelId)).string();
+    return (Mod::get()->getSaveDir() / fmt::format("brain_v4_lvl_{}.bin", levelId)).string();
 }
 
 static void saveBestBrain(const Brain& best) {
@@ -103,6 +132,9 @@ static void saveBestBrain(const Brain& best) {
         out.write(reinterpret_cast<const char*>(&g_bestFitness), sizeof(float));
         out.write(reinterpret_cast<const char*>(&g_bestPercent), sizeof(float));
         out.write(reinterpret_cast<const char*>(&g_gen), sizeof(int));
+        out.write(reinterpret_cast<const char*>(&g_lastDeathX), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&g_lastDeathY), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&g_lastDeathPct), sizeof(float));
     }
 }
 
@@ -110,18 +142,24 @@ static bool loadBestBrain(Brain& outBrain, int levelId) {
     std::ifstream in(getBrainPath(levelId), std::ios::binary);
     if (in.is_open()) {
         Brain tempBrain;
-        float tempFit = 0.0f;
-        float tempPct = 0.0f;
+        float tempFit = 0.0f, tempPct = 0.0f;
+        float tempDX = -1.0f, tempDY = 0.0f, tempDPct = 0.0f;
         int tempGen = 1;
         in.read(reinterpret_cast<char*>(&tempBrain), sizeof(Brain));
         in.read(reinterpret_cast<char*>(&tempFit), sizeof(float));
         in.read(reinterpret_cast<char*>(&tempPct), sizeof(float));
         in.read(reinterpret_cast<char*>(&tempGen), sizeof(int));
+        in.read(reinterpret_cast<char*>(&tempDX), sizeof(float));
+        in.read(reinterpret_cast<char*>(&tempDY), sizeof(float));
+        in.read(reinterpret_cast<char*>(&tempDPct), sizeof(float));
         if (in.good() && tempGen >= 1 && tempFit >= 0.0f) {
             outBrain = tempBrain;
             g_bestFitness = tempFit;
             g_bestPercent = tempPct;
             g_gen = tempGen;
+            g_lastDeathX = tempDX;
+            g_lastDeathY = tempDY;
+            g_lastDeathPct = tempDPct;
             return true;
         }
     }
@@ -135,16 +173,20 @@ static void initPop(int levelId, bool forceFresh = false) {
         g_pop.at(0) = loaded;
         for (int i = 1; i < POP_SIZE; i++) {
             g_pop.at(i) = loaded;
-            g_pop.at(i).mutate((i < 6) ? 0.14f : 0.38f);
+            g_pop.at(i).mutate((i < 5) ? 0.14f : 0.36f);
         }
     } else {
         for (int i = 0; i < POP_SIZE; i++) g_pop.at(i).randomize();
         g_gen = 1;
         g_bestFitness = 0.0f;
         g_bestPercent = 0.0f;
+        g_lastDeathX = -1.0f;
+        g_lastDeathY = 0.0f;
+        g_lastDeathPct = 0.0f;
     }
     g_idx = 0;
     g_stagnantGens = 0;
+    g_sameSpotDeaths = 0;
     g_clicksThisRun = 0;
     g_init = true;
 }
@@ -158,37 +200,27 @@ static void evolvePop() {
     g_pop.at(0) = b1;
     g_pop.at(1) = b2;
 
-    float boost = (g_stagnantGens >= 3) ? 1.70f : 1.0f;
+    float boost = (g_stagnantGens >= 2) ? 1.75f : 1.0f;
     for (int i = 2; i < POP_SIZE; i++) {
-        if (i == POP_SIZE - 1 && g_stagnantGens >= 4) {
+        if (i == POP_SIZE - 1 && g_stagnantGens >= 3) {
             g_pop.at(i).randomize();
         } else {
             g_pop.at(i) = (i % 2 == 0) ? b1 : b2;
-            g_pop.at(i).mutate(((i < 6) ? 0.15f : 0.45f) * boost);
+            g_pop.at(i).mutate(((i < 5) ? 0.15f : 0.42f) * boost);
         }
     }
     g_gen++;
     g_stagnantGens++;
     g_idx = 0;
 }
-
-static float intersectRayRect(CCPoint origin, float cosA, float sinA, float maxLen, const CCRect& rect) {
-    float invCos = (std::abs(cosA) > 1e-5f) ? (1.0f / cosA) : 1e5f;
-    float invSin = (std::abs(sinA) > 1e-5f) ? (1.0f / sinA) : 1e5f;
-
-    float t1 = (rect.getMinX() - origin.x) * invCos;
-    float t2 = (rect.getMaxX() - origin.x) * invCos;
-    float t3 = (rect.getMinY() - origin.y) * invSin;
-    float t4 = (rect.getMaxY() - origin.y) * invSin;
-
-    float tmin = std::max(std::min(t1, t2), std::min(t3, t4));
-    float tmax = std::min(std::max(t1, t2), std::max(t3, t4));
-
-    if (tmax < 0.0f || tmin > tmax || tmin > maxLen) return -1.0f;
-    return (tmin >= 0.0f) ? tmin : 0.0f;
-}
-
 class $modify(AIBaseGameLayer, GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool isPlayer1) {
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+        if (isPlayer1 && button == 1 && !g_aiOn) {
+            g_humanHolding = down;
+        }
+    }
+
     void update(float dt) {
         if (g_pendingReset) {
             g_pendingReset = false;
@@ -199,15 +231,15 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
         }
 
         GJBaseGameLayer::update(dt);
-        if (!g_aiOn || !m_player1 || m_player1->m_isDead || !g_init) return;
+        if (!m_player1 || m_player1->m_isDead || !g_init) return;
 
         CCPoint pPos = m_player1->getPosition();
         float speedMult = std::max(static_cast<float>(m_player1->m_playerSpeed), 0.7f);
         float rayLen = BASE_RAY_LEN * speedMult;
 
         std::array<float, NUM_RAYS> angs = {
-            -1.45f, -1.20f, -0.95f, -0.70f, -0.48f, -0.28f, -0.10f,
-             0.05f,  0.22f,  0.42f,  0.65f,  0.90f,  1.18f,  1.45f
+            -1.40f, -1.10f, -0.80f, -0.55f, -0.32f, -0.12f,
+             0.05f,  0.25f,  0.48f,  0.75f,  1.05f,  1.35f
         };
 
         float groundY = 105.0f;
@@ -220,7 +252,7 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
             rays.at(r).type = 0;
             rays.at(r).endPos = ccp(pPos.x + cosA * rayLen, pPos.y + sinA * rayLen);
 
-            if (sinA < -0.08f && pPos.y > groundY) {
+            if (sinA < -0.10f && pPos.y > groundY) {
                 float dGround = (groundY - pPos.y) / sinA;
                 if (dGround > 0.0f && dGround < rayLen) {
                     rays.at(r).dist = dGround / rayLen;
@@ -236,16 +268,18 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
         if (m_objects) {
             for (auto* obj : CCArrayExt<GameObject*>(m_objects)) {
                 if (!obj) continue;
-                CCRect rect = obj->getObjectRect();
-                if (rect.getMaxX() < pPos.x - 15.0f || rect.getMinX() > pPos.x + rayLen) continue;
-                if (std::abs(rect.getMidY() - pPos.y) > rayLen) continue;
+                CCPoint oPos = obj->getPosition();
+                float dx = oPos.x - pPos.x;
+                if (dx < -15.0f || dx > rayLen) continue;
+                float dy = oPos.y - pPos.y;
+                if (std::abs(dy) > rayLen) continue;
 
                 auto t = obj->m_objectType;
                 int cat = 0;
                 if (t == GameObjectType::Hazard) {
                     cat = 2;
                 } else if (t == GameObjectType::Solid) {
-                    cat = (rect.getMaxY() > pPos.y - 8.0f && rect.getMinY() < pPos.y + 36.0f) ? 2 : 1;
+                    cat = (dy > -12.0f && dy < 42.0f) ? 2 : 1;
                 } else if (
                     t == GameObjectType::YellowJumpRing || t == GameObjectType::PinkJumpRing ||
                     t == GameObjectType::RedJumpRing || t == GameObjectType::GravityRing ||
@@ -257,44 +291,62 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
                 }
                 if (cat == 0) continue;
 
-                float dx = rect.getMidX() - pPos.x;
-                float dy = rect.getMidY() - pPos.y;
-                float dCenter = std::sqrt(dx * dx + dy * dy);
+                float d = std::sqrt(dx * dx + dy * dy);
+                if (d > rayLen || d < 1.0f) continue;
 
-                if (cat == 2 && dx > 12.0f && dx < (105.0f * speedMult) && std::abs(dy) < 25.0f) {
+                if (cat == 2 && dx > 12.0f && dx < (105.0f * speedMult) && std::abs(dy) < 26.0f) {
                     imminentDanger = true;
                 }
 
-                if (cat == 3 && dCenter < 85.0f &&
+                if (cat == 3 && d < 85.0f &&
                     t != GameObjectType::YellowJumpPad && t != GameObjectType::PinkJumpPad &&
                     t != GameObjectType::RedJumpPad && t != GameObjectType::GravityPad) {
                     orbNearby = true;
                 }
 
+                CCRect rect = obj->getObjectRect();
+                float halfW = std::max(rect.size.width * 0.5f, 16.0f);
+                float oAng = std::atan2(dy, dx);
+
                 for (int r = 0; r < NUM_RAYS; r++) {
-                    float cosA = std::cos(angs.at(r));
-                    float sinA = std::sin(angs.at(r));
-                    float hitD = intersectRayRect(pPos, cosA, sinA, rayLen, rect);
-                    if (hitD >= 0.0f) {
-                        float nd = hitD / rayLen;
+                    float tol = halfW / std::max(d, 20.0f);
+                    if (std::abs(oAng - angs.at(r)) <= tol) {
+                        float nd = d / rayLen;
                         if (nd < rays.at(r).dist) {
                             rays.at(r).dist = nd;
                             rays.at(r).type = cat;
-                            rays.at(r).endPos = ccp(pPos.x + cosA * hitD, pPos.y + sinA * hitD);
+                            rays.at(r).endPos = ccp(
+                                pPos.x + std::cos(angs.at(r)) * d,
+                                pPos.y + std::sin(angs.at(r)) * d
+                            );
                         }
                     }
                 }
             }
-}
+        }
+
+        float deathAlert = 0.0f;
+        if (g_lastDeathX > 0.0f) {
+            float distToLastDeath = g_lastDeathX - pPos.x;
+            if (distToLastDeath > 0.0f && distToLastDeath < (190.0f * speedMult)) {
+                deathAlert = 1.0f - (distToLastDeath / (190.0f * speedMult));
+            }
+        }
+
         if (g_radar) {
             g_radar->clear();
             if (g_linesOn) {
                 for (int r = 0; r < NUM_RAYS; r++) {
-                    ccColor4F col = {0.7f, 0.7f, 0.7f, 0.20f};
-                    if (rays.at(r).type == 1) col = {0.1f, 1.0f, 0.2f, 0.75f};
-                    else if (rays.at(r).type == 2) col = {1.0f, 0.15f, 0.15f, 0.92f};
-                    else if (rays.at(r).type == 3) col = {1.0f, 0.9f, 0.1f, 0.92f};
-                    g_radar->drawSegment(pPos, rays.at(r).endPos, 1.3f, col);
+                    ccColor4F col = {0.7f, 0.7f, 0.7f, 0.22f};
+                    if (rays.at(r).type == 1) col = {0.1f, 1.0f, 0.2f, 0.78f};
+                    else if (rays.at(r).type == 2) col = {1.0f, 0.15f, 0.15f, 0.95f};
+                    else if (rays.at(r).type == 3) col = {1.0f, 0.9f, 0.1f, 0.95f};
+                    g_radar->drawSegment(pPos, rays.at(r).endPos, 1.4f, col);
+                }
+                if (g_lastDeathX > 0.0f && std::abs(g_lastDeathX - pPos.x) < 400.0f) {
+                    ccColor4F dCol = {1.0f, 0.0f, 0.8f, 0.95f};
+                    g_radar->drawSegment(ccp(g_lastDeathX - 12, g_lastDeathY - 12), ccp(g_lastDeathX + 12, g_lastDeathY + 12), 2.0f, dCol);
+                    g_radar->drawSegment(ccp(g_lastDeathX - 12, g_lastDeathY + 12), ccp(g_lastDeathX + 12, g_lastDeathY - 12), 2.0f, dCol);
                 }
             }
         }
@@ -309,25 +361,44 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
         else if (m_player1->m_isSpider) mode = 6.0f;
         else if (m_player1->m_isSwing) mode = 7.0f;
 
-        std::array<float, 20> in{};
+        std::array<float, 19> in{};
         in.at(0) = static_cast<float>(m_player1->m_yVelocity) / 20.0f;
         in.at(1) = m_player1->m_isUpsideDown ? -1.0f : 1.0f;
         in.at(2) = m_player1->m_isOnGround ? 1.0f : 0.0f;
         in.at(3) = mode / 7.0f;
-        in.at(4) = g_hold ? 1.0f : 0.0f;
+        in.at(4) = (g_aiOn ? g_hold : g_humanHolding) ? 1.0f : 0.0f;
         in.at(5) = speedMult / 2.0f;
+        in.at(6) = deathAlert;
 
         for (int r = 0; r < NUM_RAYS; r++) {
             float prox = 1.0f - rays.at(r).dist;
-            if (rays.at(r).type == 2) in.at(6 + r) = -prox;
-            else if (rays.at(r).type == 1) in.at(6 + r) = prox;
-            else if (rays.at(r).type == 3) in.at(6 + r) = prox * 1.5f;
-            else in.at(6 + r) = 0.0f;
+            if (rays.at(r).type == 2) in.at(7 + r) = -prox;
+            else if (rays.at(r).type == 1) in.at(7 + r) = prox;
+            else if (rays.at(r).type == 3) in.at(7 + r) = prox * 1.5f;
+            else in.at(7 + r) = 0.0f;
+        }
+
+        if (!g_aiOn) {
+            float target = g_humanHolding ? 0.85f : -0.60f;
+            g_pop.at(0).trainStep(in, target, 0.035f);
+            if (g_label) {
+                g_label->setString("IA [OFF] - Aprendendo com voce!");
+            }
+            return;
         }
 
         float score = g_pop.at(g_idx).evaluate(in);
-        if (g_assistOn && imminentDanger) score += 0.30f;
-        bool press = score > 0.15f;
+        if (g_assistOn && imminentDanger) score += 0.45f;
+
+        if (deathAlert > 0.25f && g_sameSpotDeaths >= 1) {
+            if (!g_diedWhileHolding && deathAlert > (0.45f - std::min(g_sameSpotDeaths * 0.05f, 0.25f))) {
+                score += 0.40f;
+            } else if (g_diedWhileHolding && deathAlert < 0.65f) {
+                score -= 0.40f;
+            }
+        }
+
+        bool press = score > 0.20f;
 
         if (tapMode) {
             if (g_hold) {
@@ -361,26 +432,34 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
             float curPct = 0.0f;
             if (auto* pl = PlayLayer::get()) curPct = pl->getCurrentPercent();
             auto txt = fmt::format(
-                "Gen:{} ({}/{}) | {:.0f}x{} | {:.0f}% (Rec:{:.0f}%)",
-                g_gen, g_idx + 1, POP_SIZE, g_speedScale,
-                g_turboOn ? "[T]" : "", curPct, g_bestPercent
+                "Gen:{} ({}/{}) | {:.0f}% (Rec:{:.0f}% | Morte:{:.0f}%)",
+                g_gen, g_idx + 1, POP_SIZE, curPct, g_bestPercent, g_lastDeathPct
             );
             g_label->setString(txt.c_str());
         }
     }
 };
-
 class $modify(AIPlayLayer, PlayLayer) {
     void onToggleAI(CCObject*) {
         g_aiOn = !g_aiOn;
-        if (!g_aiOn && g_hold) { this->handleButton(false, 1, true); g_hold = false; }
-        if (g_radar) g_radar->setVisible(g_aiOn && g_linesOn);
-        if (g_label && !g_aiOn) g_label->setString("IA [OFF] - Modo Manual");
+        if (!g_aiOn && g_hold) {
+            this->handleButton(false, 1, true);
+            g_hold = false;
+        }
+        if (g_aiOn) {
+            for (int i = 1; i < POP_SIZE; i++) {
+                g_pop.at(i) = g_pop.at(0);
+                g_pop.at(i).mutate((i < 5) ? 0.12f : 0.30f);
+            }
+            g_idx = 0;
+            saveBestBrain(g_pop.at(0));
+        }
+        if (g_radar) g_radar->setVisible(g_linesOn);
     }
 
     void onToggleLines(CCObject*) {
         g_linesOn = !g_linesOn;
-        if (g_radar) g_radar->setVisible(g_aiOn && g_linesOn);
+        if (g_radar) g_radar->setVisible(g_linesOn);
     }
 
     void onToggleTurbo(CCObject*) {
@@ -417,8 +496,8 @@ class $modify(AIPlayLayer, PlayLayer) {
         else this->addChild(g_radar, 100);
 
         auto ws = CCDirector::sharedDirector()->getWinSize();
-        g_label = CCLabelBMFont::create("Gen:1 (1/12) | 1x | 0% (Rec:0%)", "bigFont.fnt");
-        g_label->setScale(0.32f);
+        g_label = CCLabelBMFont::create("Gen:1 (1/10) | 0% (Rec:0% | Morte:0%)", "bigFont.fnt");
+        g_label->setScale(0.30f);
         g_label->setPosition({ws.width / 2, ws.height - 14.0f});
         g_label->setOpacity(210);
         this->addChild(g_label, 100);
@@ -467,27 +546,42 @@ class $modify(AIPlayLayer, PlayLayer) {
         if (g_hold) { this->handleButton(false, 1, true); g_hold = false; }
         g_holdFrames = 0;
         g_clicksThisRun = 0;
+        g_humanHolding = false;
         g_startX = m_player1 ? m_player1->getPositionX() : 0.0f;
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         PlayLayer::destroyPlayer(player, object);
         if (player == m_player1 && g_aiOn && g_init) {
+            float endX = m_player1->getPositionX();
+            float endY = m_player1->getPositionY();
+            float pct = this->getCurrentPercent();
+
+            if (std::abs(endX - g_lastDeathX) < 45.0f) {
+                g_sameSpotDeaths++;
+            } else {
+                g_sameSpotDeaths = 1;
+            }
+            g_lastDeathX = endX;
+            g_lastDeathY = endY;
+            g_lastDeathPct = pct;
+            g_diedWhileHolding = g_hold || !m_player1->m_isOnGround;
+
             if (g_hold) { this->handleButton(false, 1, true); g_hold = false; }
             g_holdFrames = 0;
 
-            float endX = m_player1->getPositionX();
             float progress = std::max(0.0f, endX - g_startX);
             float fit = progress - (g_clicksThisRun * 0.25f);
             g_pop.at(g_idx).fitness = fit;
 
-            float pct = this->getCurrentPercent();
+            int bestIdx = 0;
             if (fit > g_bestFitness || pct > g_bestPercent) {
                 if (fit > g_bestFitness) g_bestFitness = fit;
                 if (pct > g_bestPercent) g_bestPercent = pct;
                 g_stagnantGens = 0;
-                saveBestBrain(g_pop.at(g_idx));
+                bestIdx = g_idx;
             }
+            saveBestBrain(g_pop.at(bestIdx));
             g_clicksThisRun = 0;
 
             g_idx++;
