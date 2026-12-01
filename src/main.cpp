@@ -562,5 +562,45 @@ class $modify(AIPlayLayer, PlayLayer) {
                 wasHold = g_trailHold.at(idx);
             }
         }
+        PlayLayer::destroyPlayer(player, object);
+if (player == m_player1 && g_aiOn && g_init && deathX > 15.0f) {
+g_lastDeathPct = deathPct;
+// Penaliza a memória espacial exatamente no trecho da morte!
+int b = getBucket(deathX);
+g_actionMemory.at(b) = std::clamp(g_actionMemory.at(b) + (wasHold ? -0.35f : 0.35f), -1.0f, 1.0f);
+// Salva ou atualiza o marcador X na lista de mortes da fase
+bool found = false;
+for (auto& dm : g_deathMarks) {
+if (std::abs(dm.x - deathX) < 35.0f && std::abs(dm.y - deathY) < 40.0f) {
+dm.x = deathX; dm.y = deathY; dm.count++; dm.wasHolding = wasHold;
+found = true; break;
+}
+}
+if (!found) {
+if (g_deathMarks.size() >= 150) g_deathMarks.erase(g_deathMarks.begin());
+g_deathMarks.push_back({deathX, deathY, 1, wasHold});
+}
+if (g_hold) { this->handleButton(false, 1, true); g_hold = false; }
+g_holdFrames = 0;
+float progress = std::max(0.0f, deathX - g_startX);
+float fit = progress - (g_clicksThisRun * 0.20f);
+g_pop.at(g_idx).fitness = fit;
+if (fit > g_bestFitness || deathPct > g_bestPercent) {
+if (fit > g_bestFitness) g_bestFitness = fit;
+if (deathPct > g_bestPercent) g_bestPercent = deathPct;
+g_stagnantGens = 0;
+g_pop.at(0) = g_pop.at(g_idx);
+}
+saveAllMemory(g_pop.at(0));
+g_clicksThisRun = 0;
+g_idx++;
+if (g_idx >= POP_SIZE) evolvePop();
+if (g_turboOn) g_pendingReset = true;
+}
+}
+};
 
+<FollowUp>
+Agora você tem **Memória Espacial completa de toda a fase**, **rastro de 15 frames que corrige definitivamente o `X` da morte** e **contador de paredes subindo/descendo com resposta em 1 frame**! Compile as 6 caixinhas e me conte **como ficou o aprendizado agora**!
+</FollowUp>
 
