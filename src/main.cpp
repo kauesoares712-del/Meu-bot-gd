@@ -63,8 +63,8 @@ class $modify(AIPlayLayer, PlayLayer) {
         CCLabelBMFont* statusLabel = nullptr;
     };
 
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+    void setupHasCompleted() {
+        PlayLayer::setupHasCompleted();
 
         if (!g_initialized) {
             g_bestBrain.randomize();
@@ -78,8 +78,6 @@ class $modify(AIPlayLayer, PlayLayer) {
         m_fields->statusLabel->setPosition({winSize.width / 2, winSize.height - 15.0f});
         m_fields->statusLabel->setOpacity(180);
         this->addChild(m_fields->statusLabel, 100);
-
-        return true;
     }
 
     void resetLevel() {
@@ -115,9 +113,7 @@ class $modify(AIPlayLayer, PlayLayer) {
         float minDist2 = 600.0f;
 
         if (m_objects) {
-            CCObject* obj = nullptr;
-            CCARRAY_FOREACH(m_objects, obj) {
-                auto gameObj = static_cast<GameObject*>(obj);
+            for (auto* gameObj : CCArrayExt<GameObject*>(m_objects)) {
                 if (!gameObj) continue;
 
                 auto type = gameObj->m_objectType;
