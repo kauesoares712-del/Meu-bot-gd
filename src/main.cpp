@@ -10,7 +10,7 @@ struct Brain {
     std::array<std::array<float, 8>, 10> w1{};
     std::array<float, 8> b1{};
     std::array<float, 8> w2{};
-    float b2 = 0.0f;
+    float b2 = 0.2f;
 
     void randomize() {
         static std::mt19937 rng(std::random_device{}());
@@ -22,20 +22,20 @@ struct Brain {
             b1[j] = dist(rng);
             w2[j] = dist(rng);
         }
-        b2 = dist(rng);
+        b2 = dist(rng) + 0.2f;
     }
 
-    void mutate(float rate = 0.25f) {
+    void mutate(float rate = 0.35f) {
         static std::mt19937 rng(std::random_device{}());
         std::normal_distribution<float> dist(0.0f, rate);
         for (int i = 0; i < 10; i++)
             for (int j = 0; j < 8; j++)
-                if (rng() % 3 == 0) w1[i][j] += dist(rng);
+                if (rng() % 2 == 0) w1[i][j] += dist(rng);
         for (int j = 0; j < 8; j++) {
-            if (rng() % 3 == 0) b1[j] += dist(rng);
-            if (rng() % 3 == 0) w2[j] += dist(rng);
+            if (rng() % 2 == 0) b1[j] += dist(rng);
+            if (rng() % 2 == 0) w2[j] += dist(rng);
         }
-        if (rng() % 3 == 0) b2 += dist(rng);
+        if (rng() % 2 == 0) b2 += dist(rng);
     }
 
     bool decide(const std::array<float, 10>& inputs) {
@@ -73,20 +73,18 @@ class $modify(AIPlayLayer, PlayLayer) {
         }
 
         auto winSize = CCDirector::sharedDirector()->getWinSize();
-        m_fields->statusLabel = CCLabelBMFont::create("IA Gen: 1 | Recorde: 0m", "bigFont.fnt");
+        m_fields->statusLabel = CCLabelBMFont::create("IA Gen: 1 | Rec: 0m | SOLTO", "bigFont.fnt");
         m_fields->statusLabel->setScale(0.35f);
         m_fields->statusLabel->setPosition({winSize.width / 2, winSize.height - 15.0f});
-        m_fields->statusLabel->setOpacity(180);
+        m_fields->statusLabel->setOpacity(200);
         this->addChild(m_fields->statusLabel, 100);
     }
 
     void resetLevel() {
         PlayLayer::resetLevel();
-        m_fields->isHolding = false;
-
-        if (m_fields->statusLabel) {
-            auto text = fmt::format("IA Gen: {} | Recorde: {:.0f}m", g_generation, g_bestDistance / 30.0f);
-            m_fields->statusLabel->setString(text.c_str());
+        if (m_fields->isHolding) {
+            this->handleButton(false, 1, true);
+            m_fields->isHolding = false;
         }
     }
 
@@ -155,11 +153,21 @@ class $modify(AIPlayLayer, PlayLayer) {
         bool shouldHold = g_currentBrain.decide(inputs);
 
         if (shouldHold && !m_fields->isHolding) {
-            m_player1->pushButton(PlayerButton::Jump);
+            this->handleButton(true, 1, true);
             m_fields->isHolding = true;
         } else if (!shouldHold && m_fields->isHolding) {
-            m_player1->releaseButton(PlayerButton::Jump);
+            this->handleButton(false, 1, true);
             m_fields->isHolding = false;
+        }
+
+        if (m_fields->statusLabel) {
+            auto text = fmt::format(
+                "IA Gen: {} | Rec: {:.0f}m | {}",
+                g_generation,
+                g_bestDistance / 30.0f,
+                m_fields->isHolding ? "PULANDO" : "SOLTO"
+            );
+            m_fields->statusLabel->setString(text.c_str());
         }
     }
 
@@ -167,6 +175,10 @@ class $modify(AIPlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, object);
 
         if (player == m_player1) {
+            if (m_fields->isHolding) {
+                this->handleButton(false, 1, true);
+                m_fields->isHolding = false;
+            }
             float dist = m_player1->getPositionX();
             if (dist > g_bestDistance) {
                 g_bestDistance = dist;
@@ -174,7 +186,7 @@ class $modify(AIPlayLayer, PlayLayer) {
             }
             g_generation++;
             g_currentBrain = g_bestBrain;
-            g_currentBrain.mutate(0.3f);
+            g_currentBrain.mutate(0.35f);
         }
     }
 };
