@@ -8,24 +8,25 @@
 
 using namespace geode::prelude;
 
+// 16 entradas (5 estado + 11 raios localizadores) -> 18 ocultos -> 1 saída
 struct Brain {
-    std::array<std::array<float, 16>, 14> w1{};
-    std::array<float, 16> b1{};
-    std::array<float, 16> w2{};
-    float b2 = -0.2f;
+    std::array<std::array<float, 18>, 16> w1{};
+    std::array<float, 18> b1{};
+    std::array<float, 18> w2{};
+    float b2 = -0.15f;
     float fitness = 0.0f;
 
     void randomize() {
         static std::mt19937 rng(std::random_device{}());
-        std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
-        for (int i = 0; i < 14; i++)
-            for (int j = 0; j < 16; j++)
+        std::uniform_real_distribution<float> dist(-1.1f, 1.1f);
+        for (int i = 0; i < 16; i++)
+            for (int j = 0; j < 18; j++)
                 w1.at(i).at(j) = dist(rng);
-        for (int j = 0; j < 16; j++) {
+        for (int j = 0; j < 18; j++) {
             b1.at(j) = dist(rng);
             w2.at(j) = dist(rng);
         }
-        b2 = -0.2f;
+        b2 = -0.15f;
         fitness = 0.0f;
     }
 
@@ -33,44 +34,46 @@ struct Brain {
         static std::mt19937 rng(std::random_device{}());
         std::normal_distribution<float> dist(0.0f, rate);
         std::uniform_int_distribution<int> chance(0, 99);
-        for (int i = 0; i < 14; i++)
-            for (int j = 0; j < 16; j++)
-                if (chance(rng) < 30) w1.at(i).at(j) += dist(rng);
-        for (int j = 0; j < 16; j++) {
-            if (chance(rng) < 30) b1.at(j) += dist(rng);
-            if (chance(rng) < 30) w2.at(j) += dist(rng);
+        for (int i = 0; i < 16; i++)
+            for (int j = 0; j < 18; j++)
+                if (chance(rng) < 35) w1.at(i).at(j) += dist(rng);
+        for (int j = 0; j < 18; j++) {
+            if (chance(rng) < 35) b1.at(j) += dist(rng);
+            if (chance(rng) < 35) w2.at(j) += dist(rng);
         }
-        if (chance(rng) < 30) b2 += dist(rng);
+        if (chance(rng) < 35) b2 += dist(rng);
         fitness = 0.0f;
     }
 
-    float evaluate(const std::array<float, 14>& in) const {
-        std::array<float, 16> h{};
-        for (int j = 0; j < 16; j++) {
+    float evaluate(const std::array<float, 16>& in) const {
+        std::array<float, 18> h{};
+        for (int j = 0; j < 18; j++) {
             float s = b1.at(j);
-            for (int i = 0; i < 14; i++) s += in.at(i) * w1.at(i).at(j);
+            for (int i = 0; i < 16; i++) s += in.at(i) * w1.at(i).at(j);
             h.at(j) = std::tanh(s);
         }
         float out = b2;
-        for (int j = 0; j < 16; j++) out += h.at(j) * w2.at(j);
+        for (int j = 0; j < 18; j++) out += h.at(j) * w2.at(j);
         return out;
     }
 };
 
 struct RayHit {
     float dist = 1.0f;
-    int type = 0;
+    int type = 0; // 0=livre, 1=bloco/chão, 2=espinho/perigo, 3=orbe/pad/portal
     CCPoint endPos{};
 };
 
-static constexpr int NUM_RAYS = 9;
-static constexpr float RAY_LEN = 260.0f;
+static constexpr int NUM_RAYS = 11;
+static constexpr float RAY_LEN = 300.0f;
 static constexpr int POP_SIZE = 10;
 
 static std::array<Brain, POP_SIZE> g_pop;
 static int g_idx = 0;
 static int g_gen = 1;
+static int g_stagnantGens = 0;
 static float g_bestDist = 0.0f;
+static int g_clicksThisRun = 0;
 static bool g_init = false;
 static bool g_aiOn = true;
 static bool g_linesOn = true;
@@ -84,7 +87,9 @@ static void initPop() {
     for (int i = 0; i < POP_SIZE; i++) g_pop.at(i).randomize();
     g_idx = 0;
     g_gen = 1;
+    g_stagnantGens = 0;
     g_bestDist = 0.0f;
+    g_clicksThisRun = 0;
     g_init = true;
 }
 
@@ -96,11 +101,22 @@ static void evolvePop() {
     Brain b2 = g_pop.at(1);
     g_pop.at(0) = b1;
     g_pop.at(1) = b2;
+
+    // Se ficar preso no mesmo lugar por 3 gerações, aumenta a criatividade das mutações
+    float boost = (g_stagnantGens >= 3) ? 1.8f : 1.0f;
+
     for (int i = 2; i < POP_SIZE; i++) {
-        g_pop.at(i) = (i % 2 == 0) ? b1 : b2;
-        g_pop.at(i).mutate((i < 6) ? 0.25f : 0.60f);
+        if (i == POP_SIZE - 1 && g_stagnantGens >= 4) {
+            // Um explorador totalmente novo caso esteja muito travado
+            g_pop.at(i).randomize();
+        } else {
+            g_pop.at(i) = (i % 2 == 0) ? b1 : b2;
+            float baseRate = (i < 5) ? 0.20f : 0.55f;
+            g_pop.at(i).mutate(baseRate * boost);
+        }
     }
     g_gen++;
+    g_stagnantGens++;
     g_idx = 0;
 }
 class $modify(AIBaseGameLayer, GJBaseGameLayer) {
@@ -110,23 +126,40 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
 
         CCPoint pPos = m_player1->getPosition();
         std::array<float, NUM_RAYS> angs = {
-            -1.05f, -0.75f, -0.45f, -0.20f, 0.0f, 0.20f, 0.45f, 0.75f, 1.05f
+            -1.35f, -1.00f, -0.70f, -0.45f, -0.22f, 0.0f, 0.22f, 0.45f, 0.70f, 1.00f, 1.35f
         };
+
+        // Altura do chão real da fase (normalmente Y = 105 no GD)
+        float groundY = 90.0f;
 
         std::array<RayHit, NUM_RAYS> rays{};
         for (int r = 0; r < NUM_RAYS; r++) {
             float a = angs.at(r);
+            float sinA = std::sin(a);
+            float cosA = std::cos(a);
             rays.at(r).dist = 1.0f;
             rays.at(r).type = 0;
-            rays.at(r).endPos = ccp(pPos.x + std::cos(a) * RAY_LEN, pPos.y + std::sin(a) * RAY_LEN);
+            rays.at(r).endPos = ccp(pPos.x + cosA * RAY_LEN, pPos.y + sinA * RAY_LEN);
+
+            // Detecta intersecção com o chão base para raios apontados para baixo
+            if (sinA < -0.1f && pPos.y > groundY) {
+                float distToGround = (groundY - pPos.y) / sinA;
+                if (distToGround > 0.0f && distToGround < RAY_LEN) {
+                    rays.at(r).dist = distToGround / RAY_LEN;
+                    rays.at(r).type = 1;
+                    rays.at(r).endPos = ccp(pPos.x + cosA * distToGround, groundY);
+                }
+            }
         }
+
+        bool orbNearby = false;
 
         if (m_objects) {
             for (auto* obj : CCArrayExt<GameObject*>(m_objects)) {
                 if (!obj) continue;
                 CCPoint oPos = obj->getPosition();
                 float dx = oPos.x - pPos.x;
-                if (dx < -10.0f || dx > RAY_LEN) continue;
+                if (dx < -15.0f || dx > RAY_LEN) continue;
                 float dy = oPos.y - pPos.y;
                 if (std::abs(dy) > RAY_LEN) continue;
 
@@ -137,16 +170,27 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
                 else if (
                     t == GameObjectType::YellowJumpRing || t == GameObjectType::PinkJumpRing ||
                     t == GameObjectType::RedJumpRing || t == GameObjectType::GravityRing ||
-                    t == GameObjectType::DropRing
+                    t == GameObjectType::DropRing || t == GameObjectType::DashRing ||
+                    t == GameObjectType::YellowJumpPad || t == GameObjectType::PinkJumpPad ||
+                    t == GameObjectType::RedJumpPad || t == GameObjectType::GravityPad
                 ) cat = 3;
                 if (cat == 0) continue;
 
                 float d = std::sqrt(dx * dx + dy * dy);
                 if (d > RAY_LEN || d < 1.0f) continue;
+
+                // Só ativa clique no ar se for Orbe (Ring), não Pad de chão
+                if (cat == 3 && d < 80.0f &&
+                    t != GameObjectType::YellowJumpPad && t != GameObjectType::PinkJumpPad &&
+                    t != GameObjectType::RedJumpPad && t != GameObjectType::GravityPad) {
+                    orbNearby = true;
+                }
+
                 float oAng = std::atan2(dy, dx);
+                float halfW = std::max(obj->getObjectRect().size.width * 0.5f, 15.0f);
 
                 for (int r = 0; r < NUM_RAYS; r++) {
-                    float tol = 18.0f / std::max(d, 25.0f);
+                    float tol = halfW / std::max(d, 20.0f);
                     if (std::abs(oAng - angs.at(r)) <= tol) {
                         float nd = d / RAY_LEN;
                         if (nd < rays.at(r).dist) {
@@ -166,11 +210,11 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
             g_radar->clear();
             if (g_linesOn) {
                 for (int r = 0; r < NUM_RAYS; r++) {
-                    ccColor4F col = {0.7f, 0.7f, 0.7f, 0.25f};
+                    ccColor4F col = {0.7f, 0.7f, 0.7f, 0.22f};
                     if (rays.at(r).type == 1) col = {0.1f, 1.0f, 0.2f, 0.75f};
-                    else if (rays.at(r).type == 2) col = {1.0f, 0.15f, 0.15f, 0.90f};
-                    else if (rays.at(r).type == 3) col = {1.0f, 0.9f, 0.1f, 0.85f};
-                    g_radar->drawSegment(pPos, rays.at(r).endPos, 1.2f, col);
+                    else if (rays.at(r).type == 2) col = {1.0f, 0.15f, 0.15f, 0.92f};
+                    else if (rays.at(r).type == 3) col = {1.0f, 0.9f, 0.1f, 0.90f};
+                    g_radar->drawSegment(pPos, rays.at(r).endPos, 1.3f, col);
                 }
             }
         }
@@ -185,7 +229,7 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
         else if (m_player1->m_isSpider) mode = 6.0f;
         else if (m_player1->m_isSwing) mode = 7.0f;
 
-        std::array<float, 14> in{};
+        std::array<float, 16> in{};
         in.at(0) = static_cast<float>(m_player1->m_yVelocity) / 20.0f;
         in.at(1) = m_player1->m_isUpsideDown ? -1.0f : 1.0f;
         in.at(2) = m_player1->m_isOnGround ? 1.0f : 0.0f;
@@ -205,20 +249,25 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
         if (tapMode) {
             if (g_hold) {
                 g_holdFrames++;
-                if (g_holdFrames >= 4) {
+                if (g_holdFrames >= 3) {
                     this->handleButton(false, 1, true);
                     g_hold = false;
                     g_holdFrames = 0;
                 }
-            } else if (press && (m_player1->m_isOnGround || m_player1->m_isBird || m_player1->m_isSwing)) {
-                this->handleButton(true, 1, true);
-                g_hold = true;
-                g_holdFrames = 0;
+            } else {
+                bool canTap = m_player1->m_isOnGround || m_player1->m_isBird || m_player1->m_isSwing || orbNearby;
+                if (press && canTap) {
+                    this->handleButton(true, 1, true);
+                    g_hold = true;
+                    g_holdFrames = 0;
+                    g_clicksThisRun++;
+                }
             }
         } else {
             if (press && !g_hold) {
                 this->handleButton(true, 1, true);
                 g_hold = true;
+                g_clicksThisRun++;
             } else if (!press && g_hold) {
                 this->handleButton(false, 1, true);
                 g_hold = false;
@@ -299,6 +348,7 @@ class $modify(AIPlayLayer, PlayLayer) {
         PlayLayer::resetLevel();
         if (g_hold) { this->handleButton(false, 1, true); g_hold = false; }
         g_holdFrames = 0;
+        g_clicksThisRun = 0;
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
@@ -308,8 +358,12 @@ class $modify(AIPlayLayer, PlayLayer) {
             g_holdFrames = 0;
 
             float d = m_player1->getPositionX();
-            g_pop.at(g_idx).fitness = d;
-            if (d > g_bestDist) g_bestDist = d;
+            g_pop.at(g_idx).fitness = d - (g_clicksThisRun * 0.5f);
+            if (d > g_bestDist) {
+                g_bestDist = d;
+                g_stagnantGens = 0; // Bateu recorde, reseta contador de estagnação
+            }
+            g_clicksThisRun = 0;
 
             g_idx++;
             if (g_idx >= POP_SIZE) evolvePop();
