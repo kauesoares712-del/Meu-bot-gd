@@ -5,39 +5,40 @@
 #include <cmath>
 #include <random>
 #include <algorithm>
+#include <fstream>
 
 using namespace geode::prelude;
 
-// 16 entradas (5 estado + 11 raios localizadores) -> 18 ocultos -> 1 saída
+// 20 entradas (6 estado do player + 14 raios localizadores) -> 24 ocultos -> 1 saída
 struct Brain {
-    std::array<std::array<float, 18>, 16> w1{};
-    std::array<float, 18> b1{};
-    std::array<float, 18> w2{};
-    float b2 = -0.15f;
+    std::array<std::array<float, 24>, 20> w1{};
+    std::array<float, 24> b1{};
+    std::array<float, 24> w2{};
+    float b2 = -0.10f;
     float fitness = 0.0f;
 
     void randomize() {
         static std::mt19937 rng(std::random_device{}());
-        std::uniform_real_distribution<float> dist(-1.1f, 1.1f);
-        for (int i = 0; i < 16; i++)
-            for (int j = 0; j < 18; j++)
+        std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+        for (int i = 0; i < 20; i++)
+            for (int j = 0; j < 24; j++)
                 w1.at(i).at(j) = dist(rng);
-        for (int j = 0; j < 18; j++) {
+        for (int j = 0; j < 24; j++) {
             b1.at(j) = dist(rng);
             w2.at(j) = dist(rng);
         }
-        b2 = -0.15f;
+        b2 = -0.10f;
         fitness = 0.0f;
     }
 
-    void mutate(float rate = 0.35f) {
+    void mutate(float rate = 0.28f) {
         static std::mt19937 rng(std::random_device{}());
         std::normal_distribution<float> dist(0.0f, rate);
         std::uniform_int_distribution<int> chance(0, 99);
-        for (int i = 0; i < 16; i++)
-            for (int j = 0; j < 18; j++)
+        for (int i = 0; i < 20; i++)
+            for (int j = 0; j < 24; j++)
                 if (chance(rng) < 35) w1.at(i).at(j) += dist(rng);
-        for (int j = 0; j < 18; j++) {
+        for (int j = 0; j < 24; j++) {
             if (chance(rng) < 35) b1.at(j) += dist(rng);
             if (chance(rng) < 35) w2.at(j) += dist(rng);
         }
@@ -45,50 +46,88 @@ struct Brain {
         fitness = 0.0f;
     }
 
-    float evaluate(const std::array<float, 16>& in) const {
-        std::array<float, 18> h{};
-        for (int j = 0; j < 18; j++) {
+    float evaluate(const std::array<float, 20>& in) const {
+        std::array<float, 24> h{};
+        for (int j = 0; j < 24; j++) {
             float s = b1.at(j);
-            for (int i = 0; i < 16; i++) s += in.at(i) * w1.at(i).at(j);
+            for (int i = 0; i < 20; i++) s += in.at(i) * w1.at(i).at(j);
             h.at(j) = std::tanh(s);
         }
         float out = b2;
-        for (int j = 0; j < 18; j++) out += h.at(j) * w2.at(j);
+        for (int j = 0; j < 24; j++) out += h.at(j) * w2.at(j);
         return out;
     }
 };
 
 struct RayHit {
     float dist = 1.0f;
-    int type = 0; // 0=livre, 1=bloco/chão, 2=espinho/perigo, 3=orbe/pad/portal
+    int type = 0; // 0=livre, 1=chão/plataforma segura, 2=espinho/parede frontal, 3=orbe/pad/portal
     CCPoint endPos{};
 };
 
-static constexpr int NUM_RAYS = 11;
-static constexpr float RAY_LEN = 300.0f;
-static constexpr int POP_SIZE = 10;
+static constexpr int NUM_RAYS = 14;
+static constexpr float BASE_RAY_LEN = 340.0f;
+static constexpr int POP_SIZE = 12;
 
 static std::array<Brain, POP_SIZE> g_pop;
 static int g_idx = 0;
 static int g_gen = 1;
 static int g_stagnantGens = 0;
+static int g_currentLevelId = -1;
 static float g_bestDist = 0.0f;
+static float g_startX = 0.0f;
 static int g_clicksThisRun = 0;
 static bool g_init = false;
 static bool g_aiOn = true;
 static bool g_linesOn = true;
+static bool g_turboOn = false;
+static bool g_assistOn = true;
 static bool g_hold = false;
 static int g_holdFrames = 0;
 
 static CCLabelBMFont* g_label = nullptr;
 static CCDrawNode* g_radar = nullptr;
+static std::filesystem::path getBrainPath(int levelId) {
+    return Mod::get()->getSaveDir() / fmt::format("brain_lvl_{}.bin", levelId);
+}
 
-static void initPop() {
-    for (int i = 0; i < POP_SIZE; i++) g_pop.at(i).randomize();
+static void saveBestBrain(const Brain& best) {
+    if (g_currentLevelId < 0) return;
+    std::ofstream out(getBrainPath(g_currentLevelId), std::ios::binary);
+    if (out.is_open()) {
+        out.write(reinterpret_cast<const char*>(&best), sizeof(Brain));
+        out.write(reinterpret_cast<const char*>(&g_bestDist), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&g_gen), sizeof(int));
+    }
+}
+
+static bool loadBestBrain(Brain& outBrain, int levelId) {
+    std::ifstream in(getBrainPath(levelId), std::ios::binary);
+    if (in.is_open()) {
+        in.read(reinterpret_cast<char*>(&outBrain), sizeof(Brain));
+        in.read(reinterpret_cast<char*>(&g_bestDist), sizeof(float));
+        in.read(reinterpret_cast<char*>(&g_gen), sizeof(int));
+        return in.good();
+    }
+    return false;
+}
+
+static void initPop(int levelId, bool forceFresh = false) {
+    g_currentLevelId = levelId;
+    Brain loaded;
+    if (!forceFresh && loadBestBrain(loaded, levelId)) {
+        g_pop.at(0) = loaded;
+        for (int i = 1; i < POP_SIZE; i++) {
+            g_pop.at(i) = loaded;
+            g_pop.at(i).mutate((i < 6) ? 0.16f : 0.42f);
+        }
+    } else {
+        for (int i = 0; i < POP_SIZE; i++) g_pop.at(i).randomize();
+        g_gen = 1;
+        g_bestDist = 0.0f;
+    }
     g_idx = 0;
-    g_gen = 1;
     g_stagnantGens = 0;
-    g_bestDist = 0.0f;
     g_clicksThisRun = 0;
     g_init = true;
 }
@@ -102,36 +141,35 @@ static void evolvePop() {
     g_pop.at(0) = b1;
     g_pop.at(1) = b2;
 
-    // Se ficar preso no mesmo lugar por 3 gerações, aumenta a criatividade das mutações
-    float boost = (g_stagnantGens >= 3) ? 1.8f : 1.0f;
-
+    float boost = (g_stagnantGens >= 3) ? 1.75f : 1.0f;
     for (int i = 2; i < POP_SIZE; i++) {
         if (i == POP_SIZE - 1 && g_stagnantGens >= 4) {
-            // Um explorador totalmente novo caso esteja muito travado
             g_pop.at(i).randomize();
         } else {
             g_pop.at(i) = (i % 2 == 0) ? b1 : b2;
-            float baseRate = (i < 5) ? 0.20f : 0.55f;
-            g_pop.at(i).mutate(baseRate * boost);
+            g_pop.at(i).mutate(((i < 6) ? 0.16f : 0.48f) * boost);
         }
     }
     g_gen++;
     g_stagnantGens++;
     g_idx = 0;
 }
+
 class $modify(AIBaseGameLayer, GJBaseGameLayer) {
     void update(float dt) {
         GJBaseGameLayer::update(dt);
         if (!g_aiOn || !m_player1 || m_player1->m_isDead || !g_init) return;
 
         CCPoint pPos = m_player1->getPosition();
+        float speedMult = std::max(static_cast<float>(m_player1->m_playerSpeed), 0.7f);
+        float rayLen = BASE_RAY_LEN * speedMult;
+
         std::array<float, NUM_RAYS> angs = {
-            -1.35f, -1.00f, -0.70f, -0.45f, -0.22f, 0.0f, 0.22f, 0.45f, 0.70f, 1.00f, 1.35f
+            -1.45f, -1.20f, -0.95f, -0.70f, -0.48f, -0.28f, -0.10f,
+             0.05f,  0.22f,  0.42f,  0.65f,  0.90f,  1.18f,  1.45f
         };
 
-        // Altura do chão real da fase (normalmente Y = 105 no GD)
         float groundY = 90.0f;
-
         std::array<RayHit, NUM_RAYS> rays{};
         for (int r = 0; r < NUM_RAYS; r++) {
             float a = angs.at(r);
@@ -139,60 +177,67 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
             float cosA = std::cos(a);
             rays.at(r).dist = 1.0f;
             rays.at(r).type = 0;
-            rays.at(r).endPos = ccp(pPos.x + cosA * RAY_LEN, pPos.y + sinA * RAY_LEN);
+            rays.at(r).endPos = ccp(pPos.x + cosA * rayLen, pPos.y + sinA * rayLen);
 
-            // Detecta intersecção com o chão base para raios apontados para baixo
             if (sinA < -0.1f && pPos.y > groundY) {
-                float distToGround = (groundY - pPos.y) / sinA;
-                if (distToGround > 0.0f && distToGround < RAY_LEN) {
-                    rays.at(r).dist = distToGround / RAY_LEN;
+                float dGround = (groundY - pPos.y) / sinA;
+                if (dGround > 0.0f && dGround < rayLen) {
+                    rays.at(r).dist = dGround / rayLen;
                     rays.at(r).type = 1;
-                    rays.at(r).endPos = ccp(pPos.x + cosA * distToGround, groundY);
+                    rays.at(r).endPos = ccp(pPos.x + cosA * dGround, groundY);
                 }
             }
         }
 
         bool orbNearby = false;
+        bool imminentDanger = false;
 
         if (m_objects) {
             for (auto* obj : CCArrayExt<GameObject*>(m_objects)) {
                 if (!obj) continue;
-                CCPoint oPos = obj->getPosition();
-                float dx = oPos.x - pPos.x;
-                if (dx < -15.0f || dx > RAY_LEN) continue;
-                float dy = oPos.y - pPos.y;
-                if (std::abs(dy) > RAY_LEN) continue;
+                CCRect rect = obj->getObjectRect();
+                float dx = rect.getMidX() - pPos.x;
+                if (dx < -20.0f || dx > rayLen) continue;
+                float dy = rect.getMidY() - pPos.y;
+                if (std::abs(dy) > rayLen) continue;
 
                 auto t = obj->m_objectType;
                 int cat = 0;
-                if (t == GameObjectType::Hazard) cat = 2;
-                else if (t == GameObjectType::Solid) cat = 1;
-                else if (
+                if (t == GameObjectType::Hazard) {
+                    cat = 2;
+                } else if (t == GameObjectType::Solid) {
+                    cat = (rect.getMaxY() > pPos.y - 10.0f && rect.getMinY() < pPos.y + 38.0f) ? 2 : 1;
+                } else if (
                     t == GameObjectType::YellowJumpRing || t == GameObjectType::PinkJumpRing ||
                     t == GameObjectType::RedJumpRing || t == GameObjectType::GravityRing ||
                     t == GameObjectType::DropRing || t == GameObjectType::DashRing ||
                     t == GameObjectType::YellowJumpPad || t == GameObjectType::PinkJumpPad ||
                     t == GameObjectType::RedJumpPad || t == GameObjectType::GravityPad
-                ) cat = 3;
+                ) {
+                    cat = 3;
+                }
                 if (cat == 0) continue;
 
                 float d = std::sqrt(dx * dx + dy * dy);
-                if (d > RAY_LEN || d < 1.0f) continue;
+                if (d > rayLen || d < 1.0f) continue;
 
-                // Só ativa clique no ar se for Orbe (Ring), não Pad de chão
-                if (cat == 3 && d < 80.0f &&
+                if (cat == 2 && dx > 10.0f && dx < (115.0f * speedMult) && std::abs(dy) < 28.0f) {
+                    imminentDanger = true;
+                }
+
+                if (cat == 3 && d < 88.0f &&
                     t != GameObjectType::YellowJumpPad && t != GameObjectType::PinkJumpPad &&
                     t != GameObjectType::RedJumpPad && t != GameObjectType::GravityPad) {
                     orbNearby = true;
                 }
 
                 float oAng = std::atan2(dy, dx);
-                float halfW = std::max(obj->getObjectRect().size.width * 0.5f, 15.0f);
+                float halfSize = std::max(std::max(rect.size.width, rect.size.height) * 0.52f, 14.0f);
 
                 for (int r = 0; r < NUM_RAYS; r++) {
-                    float tol = halfW / std::max(d, 20.0f);
+                    float tol = halfSize / std::max(d, 18.0f);
                     if (std::abs(oAng - angs.at(r)) <= tol) {
-                        float nd = d / RAY_LEN;
+                        float nd = d / rayLen;
                         if (nd < rays.at(r).dist) {
                             rays.at(r).dist = nd;
                             rays.at(r).type = cat;
@@ -204,16 +249,15 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
                     }
                 }
             }
-        }
-
+}
         if (g_radar) {
             g_radar->clear();
             if (g_linesOn) {
                 for (int r = 0; r < NUM_RAYS; r++) {
-                    ccColor4F col = {0.7f, 0.7f, 0.7f, 0.22f};
+                    ccColor4F col = {0.7f, 0.7f, 0.7f, 0.20f};
                     if (rays.at(r).type == 1) col = {0.1f, 1.0f, 0.2f, 0.75f};
                     else if (rays.at(r).type == 2) col = {1.0f, 0.15f, 0.15f, 0.92f};
-                    else if (rays.at(r).type == 3) col = {1.0f, 0.9f, 0.1f, 0.90f};
+                    else if (rays.at(r).type == 3) col = {1.0f, 0.9f, 0.1f, 0.92f};
                     g_radar->drawSegment(pPos, rays.at(r).endPos, 1.3f, col);
                 }
             }
@@ -229,22 +273,25 @@ class $modify(AIBaseGameLayer, GJBaseGameLayer) {
         else if (m_player1->m_isSpider) mode = 6.0f;
         else if (m_player1->m_isSwing) mode = 7.0f;
 
-        std::array<float, 16> in{};
+        std::array<float, 20> in{};
         in.at(0) = static_cast<float>(m_player1->m_yVelocity) / 20.0f;
         in.at(1) = m_player1->m_isUpsideDown ? -1.0f : 1.0f;
         in.at(2) = m_player1->m_isOnGround ? 1.0f : 0.0f;
         in.at(3) = mode / 7.0f;
         in.at(4) = g_hold ? 1.0f : 0.0f;
+        in.at(5) = speedMult / 2.0f;
 
         for (int r = 0; r < NUM_RAYS; r++) {
             float prox = 1.0f - rays.at(r).dist;
-            if (rays.at(r).type == 2) in.at(5 + r) = -prox;
-            else if (rays.at(r).type == 1) in.at(5 + r) = prox;
-            else if (rays.at(r).type == 3) in.at(5 + r) = prox * 1.5f;
-            else in.at(5 + r) = 0.0f;
+            if (rays.at(r).type == 2) in.at(6 + r) = -prox;
+            else if (rays.at(r).type == 1) in.at(6 + r) = prox;
+            else if (rays.at(r).type == 3) in.at(6 + r) = prox * 1.5f;
+            else in.at(6 + r) = 0.0f;
         }
 
-        bool press = g_pop.at(g_idx).evaluate(in) > 0.15f;
+        float score = g_pop.at(g_idx).evaluate(in);
+        if (g_assistOn && imminentDanger) score += 0.35f;
+        bool press = score > 0.15f;
 
         if (tapMode) {
             if (g_hold) {
@@ -294,21 +341,36 @@ class $modify(AIPlayLayer, PlayLayer) {
         if (g_radar) g_radar->setVisible(g_aiOn && g_linesOn);
     }
 
+    void onToggleTurbo(CCObject*) {
+        g_turboOn = !g_turboOn;
+        if (g_label) g_label->setString(g_turboOn ? "TURBO [ON]" : "TURBO [OFF]");
+    }
+
+    void onToggleAssist(CCObject*) {
+        g_assistOn = !g_assistOn;
+        if (g_label) g_label->setString(g_assistOn ? "ASSIST [ON]" : "ASSIST [OFF]");
+    }
+
     void onResetAI(CCObject*) {
-        initPop();
+        initPop(g_currentLevelId, true);
+        saveBestBrain(g_pop.at(0));
         if (g_label) g_label->setString("IA Resetada! Gen: 1");
     }
 
     void setupHasCompleted() {
         PlayLayer::setupHasCompleted();
-        if (!g_init) initPop();
+        int lvlId = m_level ? m_level->m_levelID.value() : 0;
+        if (!g_init || g_currentLevelId != lvlId) {
+            initPop(lvlId, false);
+        }
+        g_startX = m_player1 ? m_player1->getPositionX() : 0.0f;
 
         g_radar = CCDrawNode::create();
         if (m_objectLayer) m_objectLayer->addChild(g_radar, 1000);
         else this->addChild(g_radar, 100);
 
         auto ws = CCDirector::sharedDirector()->getWinSize();
-        g_label = CCLabelBMFont::create("Gen:1 (1/10) | Rec:0m", "bigFont.fnt");
+        g_label = CCLabelBMFont::create("Gen:1 (1/12) | Rec:0m", "bigFont.fnt");
         g_label->setScale(0.35f);
         g_label->setPosition({ws.width / 2, ws.height - 15.0f});
         g_label->setOpacity(200);
@@ -318,23 +380,19 @@ class $modify(AIPlayLayer, PlayLayer) {
         menu->setPosition({0, 0});
         this->addChild(menu, 101);
 
-        auto b1 = CCLabelBMFont::create("[IA ON/OFF]", "bigFont.fnt");
-        b1->setScale(0.30f);
-        auto tBtn = CCMenuItemSpriteExtra::create(b1, this, menu_selector(AIPlayLayer::onToggleAI));
-        tBtn->setPosition({52.0f, ws.height - 16.0f});
-        menu->addChild(tBtn);
+        auto makeBtn = [&](const char* title, float y, SEL_MenuHandler cb) {
+            auto lbl = CCLabelBMFont::create(title, "bigFont.fnt");
+            lbl->setScale(0.26f);
+            auto btn = CCMenuItemSpriteExtra::create(lbl, this, cb);
+            btn->setPosition({48.0f, y});
+            menu->addChild(btn);
+        };
 
-        auto b2 = CCLabelBMFont::create("[LINHAS]", "bigFont.fnt");
-        b2->setScale(0.30f);
-        auto lBtn = CCMenuItemSpriteExtra::create(b2, this, menu_selector(AIPlayLayer::onToggleLines));
-        lBtn->setPosition({52.0f, ws.height - 32.0f});
-        menu->addChild(lBtn);
-
-        auto b3 = CCLabelBMFont::create("[RESET IA]", "bigFont.fnt");
-        b3->setScale(0.30f);
-        auto rBtn = CCMenuItemSpriteExtra::create(b3, this, menu_selector(AIPlayLayer::onResetAI));
-        rBtn->setPosition({52.0f, ws.height - 48.0f});
-        menu->addChild(rBtn);
+        makeBtn("[IA ON/OFF]", ws.height - 14.0f, menu_selector(AIPlayLayer::onToggleAI));
+        makeBtn("[LINHAS]",    ws.height - 28.0f, menu_selector(AIPlayLayer::onToggleLines));
+        makeBtn("[TURBO]",     ws.height - 42.0f, menu_selector(AIPlayLayer::onToggleTurbo));
+        makeBtn("[ASSIST]",    ws.height - 56.0f, menu_selector(AIPlayLayer::onToggleAssist));
+        makeBtn("[RESET IA]",  ws.height - 70.0f, menu_selector(AIPlayLayer::onResetAI));
     }
 
     void onQuit() {
@@ -349,6 +407,7 @@ class $modify(AIPlayLayer, PlayLayer) {
         if (g_hold) { this->handleButton(false, 1, true); g_hold = false; }
         g_holdFrames = 0;
         g_clicksThisRun = 0;
+        g_startX = m_player1 ? m_player1->getPositionX() : 0.0f;
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
@@ -357,16 +416,23 @@ class $modify(AIPlayLayer, PlayLayer) {
             if (g_hold) { this->handleButton(false, 1, true); g_hold = false; }
             g_holdFrames = 0;
 
-            float d = m_player1->getPositionX();
-            g_pop.at(g_idx).fitness = d - (g_clicksThisRun * 0.5f);
-            if (d > g_bestDist) {
-                g_bestDist = d;
-                g_stagnantGens = 0; // Bateu recorde, reseta contador de estagnação
+            float endX = m_player1->getPositionX();
+            float progress = std::max(0.0f, endX - g_startX);
+            g_pop.at(g_idx).fitness = progress - (g_clicksThisRun * 0.35f);
+
+            if (endX > g_bestDist) {
+                g_bestDist = endX;
+                g_stagnantGens = 0;
+                saveBestBrain(g_pop.at(g_idx));
             }
             g_clicksThisRun = 0;
 
             g_idx++;
             if (g_idx >= POP_SIZE) evolvePop();
+
+            if (g_turboOn) {
+                this->resetLevel();
+            }
         }
     }
 };
